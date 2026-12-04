@@ -38,3 +38,24 @@ $('backup').onclick=run(async()=>{const p=prompt('Backup-Passwort (mindestens 12
 function valid(s){return s&&s.profile&&['name','bank','iban'].every(k=>typeof s.profile[k]==='string')&&Array.isArray(s.receipts)&&s.closed&&typeof s.closed==='object'&&s.receipts.every(r=>typeof r.id==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(r.date)&&Number.isSafeInteger(r.cents)&&r.cents>0&&['merchant','description','project'].every(k=>typeof r[k]==='string')&&/^data:image\//.test(r.photo))&&Object.values(s.closed).every(c=>c&&c.profile&&['name','bank','iban'].every(k=>typeof c.profile[k]==='string'))}
 $('restore').onchange=run(async()=>{const f=$('restore').files[0];if(!f)return;const p=prompt('Backup-Passwort:');if(!p)return;const b=JSON.parse(await f.text());if(b.version!==1)throw Error('Unbekannte Backup-Version');const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(b.iv)},await key(p,unb64(b.salt)),unb64(b.data));const s=JSON.parse(new TextDecoder().decode(plain));if(!valid(s))throw Error('Ungültiges Backup');if(confirm('Alle aktuellen lokalen Daten durch Backup ersetzen?')){await save(s);loadProfile();reset();render();status('Backup wiederhergestellt')} $('restore').value=''});
 (async()=>{try{db=await openDB();state=await read()||state;$('month').value=today().slice(0,7);loadProfile();reset();render();if(navigator.storage?.persist)navigator.storage.persist().catch(()=>{});if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>status('Offline-Installation nicht verfügbar'))}catch(e){alert('Lokale Datenbank nicht verfügbar: '+e.message);document.querySelectorAll('button').forEach(b=>b.disabled=true)}})();
+
+/* Local OCR: engine assets downloaded from pinned CDN versions; images stay in worker. */
+const ocrInfo=document.createElement('p');ocrInfo.setAttribute('role','status');$('photo').after(ocrInfo);
+let ocrWorker,ocrSeq=0,ocrQueue=Promise.resolve();
+function parseReceipt(text){
+ const lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+ const date=text.match(/\b(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4}|\d{2})\b/);
+ let iso='';if(date){const y=date[3].length===2?'20'+date[3]:date[3];const d=y+'-'+date[2].padStart(2,'0')+'-'+date[1].padStart(2,'0');const t=new Date(d+'T12:00:00Z');if(!isNaN(t)&&t.toISOString().slice(0,10)===d)iso=d}
+ const totals=lines.filter(x=>/\b(gesamt(?:betrag|summe)?|endbetrag|zu zahlen|zahlbetrag|total|summe|betrag)\b/i.test(x)&&!/netto|mwst|steuer|zwischen|rabatt|gegeben|rückgeld/i.test(x));
+ let amount='';for(const line of totals){const matches=line.match(/\d[\d.]*,\d{2}\b/g)||line.match(/\d+\.\d{2}\b/g);if(matches){const raw=matches.at(-1);amount=raw.includes(',')?raw.replace(/\./g,'').replace(',','.'):raw}}
+ const merchant=lines.slice(0,5).find(x=>/[A-Za-zÄÖÜäöü]{3}/.test(x)&&!/rechnung|kassenbon|beleg|willkommen|datum|^\d|https?:|www\./i.test(x))||'';
+ return {date:iso,amount,merchant};
+}
+async function loadOCR(){if(!window.Tesseract){await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';s.onload=resolve;s.onerror=()=>reject(Error('OCR-Komponenten konnten nicht geladen werden'));document.head.append(s)})}
+ if(!ocrWorker)ocrWorker=await Tesseract.createWorker('deu+eng',1,{workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',corePath:'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',langPath:'https://tessdata.projectnaptha.com/4.0.0',logger:m=>{if(m.status==='recognizing text')ocrInfo.textContent='Beleg wird gelesen: '+Math.round(m.progress*100)+' %'}});
+ return ocrWorker;
+}
+$('photo').addEventListener('change',()=>{const file=$('photo').files[0],seq=++ocrSeq;if(!file)return;const initial=Object.fromEntries(['date','merchant','amount'].map(k=>[k,field(ef,k).value]));ocrInfo.textContent='Texterkennung wird vorbereitet …';
+ ocrQueue=ocrQueue.catch(()=>{}).then(async()=>{if(seq!==ocrSeq)return;try{const worker=await loadOCR();const result=await worker.recognize(file);if(seq!==ocrSeq||$('photo').files[0]!==file)return;const values=parseReceipt(result.data.text);for(const [k,v] of Object.entries(values)){const input=field(ef,k);if(v&&input.value===initial[k]&&(!editing||!initial[k]))input.value=v}ocrInfo.textContent='Erkennung abgeschlossen. Händler, Datum und Betrag bitte kontrollieren.'}catch(e){if(seq===ocrSeq)ocrInfo.textContent='Erkennung nicht verfügbar. Bitte Daten manuell eingeben.';if(ocrWorker){try{await ocrWorker.terminate()}catch{}ocrWorker=null}}});
+});
+ef.addEventListener('reset',()=>{ocrSeq++;ocrInfo.textContent=''});
