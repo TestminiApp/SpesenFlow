@@ -46,9 +46,9 @@ function parseReceipt(text){
  const lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
  const date=text.match(/\b(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4}|\d{2})\b/);
  let iso='';if(date){const y=date[3].length===2?'20'+date[3]:date[3];const d=y+'-'+date[2].padStart(2,'0')+'-'+date[1].padStart(2,'0');const t=new Date(d+'T12:00:00Z');if(!isNaN(t)&&t.toISOString().slice(0,10)===d)iso=d}
- const totals=lines.filter(x=>/\b(gesamt(?:betrag|summe)?|endbetrag|zu zahlen|zahlbetrag|total|summe|betrag)\b/i.test(x)&&!/netto|mwst|steuer|zwischen|rabatt|gegeben|rückgeld/i.test(x));
+ const totals=lines.filter(x=>/\b(bruttoumsatz|bruttobetrag|rechnungsbetrag|gesamt(?:betrag|summe)?|endbetrag|zu zahlen|zahlbetrag|total|summe|betrag)\b/i.test(x)&&!/netto|mwst|steuer|zwischen|rabatt|gegeben|rückgeld/i.test(x));
  let amount='';for(const line of totals){const matches=line.match(/\d[\d.]*,\d{2}\b/g)||line.match(/\d+\.\d{2}\b/g);if(matches){const raw=matches.at(-1);amount=raw.includes(',')?raw.replace(/\./g,'').replace(',','.'):raw}}
- const merchant=lines.slice(0,5).find(x=>/[A-Za-zÄÖÜäöü]{3}/.test(x)&&!/rechnung|kassenbon|beleg|willkommen|datum|^\d|https?:|www\./i.test(x))||'';
+ const merchant=lines.slice(0,12).find(x=>/^[\p{L}][\p{L} .&'-]{3,55}$/u.test(x)&&!/rechnung|kassenbon|beleg|willkommen|datum|straße|strasse|^\d|https?:|www\./i.test(x)&&x.split(/\s+/).some(w=>w.length>=4))||'';
  return {date:iso,amount,merchant};
 }
 async function loadOCR(){if(!window.Tesseract){await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';s.onload=resolve;s.onerror=()=>reject(Error('OCR-Komponenten konnten nicht geladen werden'));document.head.append(s)})}
@@ -56,6 +56,11 @@ async function loadOCR(){if(!window.Tesseract){await new Promise((resolve,reject
  return ocrWorker;
 }
 $('photo').addEventListener('change',()=>{const file=$('photo').files[0],seq=++ocrSeq;if(!file)return;const initial=Object.fromEntries(['date','merchant','amount'].map(k=>[k,field(ef,k).value]));ocrInfo.textContent='Texterkennung wird vorbereitet …';
- ocrQueue=ocrQueue.catch(()=>{}).then(async()=>{if(seq!==ocrSeq)return;try{const worker=await loadOCR();const result=await worker.recognize(file);if(seq!==ocrSeq||$('photo').files[0]!==file)return;const values=parseReceipt(result.data.text);for(const [k,v] of Object.entries(values)){const input=field(ef,k);if(v&&input.value===initial[k]&&(!editing||!initial[k]))input.value=v}ocrInfo.textContent='Erkennung abgeschlossen. Händler, Datum und Betrag bitte kontrollieren.'}catch(e){if(seq===ocrSeq)ocrInfo.textContent='Erkennung nicht verfügbar. Bitte Daten manuell eingeben.';if(ocrWorker){try{await ocrWorker.terminate()}catch{}ocrWorker=null}}});
+ ocrQueue=ocrQueue.catch(()=>{}).then(async()=>{if(seq!==ocrSeq)return;try{const worker=await loadOCR();const prepared=await prepareReceipt(file); const result=await worker.recognize(prepared);if(seq!==ocrSeq||$('photo').files[0]!==file)return;const values=parseReceipt(result.data.text);for(const [k,v] of Object.entries(values)){const input=field(ef,k);if(v&&input.value===initial[k]&&(!editing||!initial[k]))input.value=v}ocrInfo.textContent='Erkennung abgeschlossen. Händler, Datum und Betrag bitte kontrollieren.'}catch(e){if(seq===ocrSeq)ocrInfo.textContent='Erkennung nicht verfügbar. Bitte Daten manuell eingeben.';if(ocrWorker){try{await ocrWorker.terminate()}catch{}ocrWorker=null}}});
 });
 ef.addEventListener('reset',()=>{ocrSeq++;ocrInfo.textContent=''});
+
+async function prepareReceipt(file){
+ const url=URL.createObjectURL(file);
+ try{const img=new Image();img.src=url;await img.decode();const scale=Math.min(1,2200/Math.max(img.width,img.height));const canvas=document.createElement('canvas');canvas.width=Math.round(img.width*scale);canvas.height=Math.round(img.height*scale);const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(img,0,0,canvas.width,canvas.height);const d=ctx.getImageData(0,0,canvas.width,canvas.height),a=d.data;const hist=new Uint32Array(256);for(let i=0;i<a.length;i+=4){const g=Math.round(.299*a[i]+.587*a[i+1]+.114*a[i+2]);hist[g]++;a[i]=a[i+1]=a[i+2]=g}let lo=0,hi=255,n=0;while(lo<255&&(n+=hist[lo])<canvas.width*canvas.height*.03)lo++;n=0;while(hi>lo&&(n+=hist[hi])<canvas.width*canvas.height*.03)hi--;for(let i=0;i<a.length;i+=4){const g=Math.max(0,Math.min(255,(a[i]-lo)*255/Math.max(1,hi-lo)));a[i]=a[i+1]=a[i+2]=g}ctx.putImageData(d,0,0);return await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(Error('Bildaufbereitung fehlgeschlagen')),'image/png'))}finally{URL.revokeObjectURL(url)}
+}
